@@ -1,0 +1,186 @@
+# dsh-auto-approve-lite
+
+用于 DeepSeek Harness（DSH）的**会话级自动审批开关 + 三档策略 + 审批台账**。每次有工具需要审批时，这条对话的标题栏里会出现「要不要自动审批？」胶囊（它只属于这条对话，切到别的对话、别的视图就不显示），同时给出「只这一次」和「开启自动审批」两个选择；点「开启自动审批」只影响后续审批，当前已经显示的审批仍交给你决定；此后本对话里**当前档位允许**的调用才会自动放行，超出档位的调用仍会问你，并在胶囊上写明「为什么没自动放行」。每条审批——自动放行的、交给你手动决定的——都会记进这个对话的「审批记录」标签，写明是自动还是手动、当时哪一档、工具、**完整命令行**和原因。档位可以在设置页里用自定义规则覆盖。随时点 ✕ 取消。
+
+**它只加一层「哪些调用不需要问你」的判断**：档位覆盖的调用照常走完 DSH 原有流程（沙箱、其它插件守卫都还在）；档位不覆盖的调用变成一次普通审批，由官方审批卡说明原因。不改权限档、不改审批策略、不动沙箱与工具。
+
+## 三档
+
+在标题栏胶囊的档位下拉框或「设置 → 自动审批」中选择低、中、高档，两处会同步。当前对话已开启自动审批时，切档只影响当前对话的后续调用。关闭时，选择的是下次开启使用的默认档位，初始值为中档。正在等待的审批仍由你处理，也可用胶囊上的「升到中档 / 升到高档」处理当前这一条。
+
+| 档位 | 说明 | 自动放行 | 仍会问你 |
+| --- | --- | --- | --- |
+| 低 · 工作区内 | 只动当前工作区 | 只读工具、web 搜索/抓取、工作区内读写，以及工作区外的**读**（命令名认不认识都无所谓）；下载/安装到工作区内也算 | 工作区外的写、下载到工作区外、没有本地落点的联网（`pip install`、`git push`、发布）、破坏性命令、读取凭据/密钥/系统目录（`.ssh`、`.aws`、`.dsh`、`C:\Windows` 等）、把命令藏进变量或 `-c "…"` 内联代码 |
+| 中 · 工作区外与联网 | 低档 + 走出工作区 + 联网（默认） | 低档全部、工作区外读写文件、下载到工作区外、`curl`（直接输出）/`pip install`/`git push`/`ssh`/`gh`/`docker push` 等 | `rm -rf`、`format`/`mkfs`/`dd`、`sudo`、关机、`git reset --hard`、`git push -f`、`curl … \| bash` 等破坏性 / 系统级命令，以及内联代码 |
+| 高 · 完全放开 | 不再拦截 | 全部（含破坏性命令） | 无（文件沙箱、cc-safety-net 之类的守卫仍独立生效） |
+
+服务端 `web_search` / `web_fetch` 这类只读工具在任何档位都不拦截。Shell 判定根据命令中可识别的操作、路径、重定向和下载落点判断。普通未知命令在没有明显越界迹象时沿用工作区内判断。普通外部读取仍可走低档，写到工作区外需中档，凭据路径和已识别的破坏性操作需高档。编码命令、解释器内联代码和无法解析的动态调用默认交由人工确认。Shell 分类只能判断调用文本，脚本内部行为仍由 DSH 的沙箱和守卫约束。审批卡和胶囊会说明原因，例如：
+
+> ⛔ 会写到工作区之外：这条命令的目标不在 `D:\WorkSpace` 里，只有「中」及以上才自动放行。
+
+被拦下时有两条路，别混：
+
+- **只来这一次** —— 审批卡上点「允许」，或胶囊上点「这次」。这一条放行，档位不变，以后同类还会问你。
+- **升级当前对话** —— 胶囊上点「升到中档 / 升到高档」。只调整当前对话到足以覆盖该原因的档位，且宿主确认成功后才放行当前这一条；后续是否自动放行仍按档位与自定义规则判定。
+
+## 审批记录
+
+对话顶部的「审批记录」标签列出这个对话的每一条审批，一条一张卡片：
+
+- 时间（`HH:MM:SS`）
+- **自动**（插件按档位直接放行）或 **手动**（交给你在审批卡上决定）
+- 工具名
+- 当时生效的档位（低档 / 中档 / 高档）
+- 原因：自动放行时是插件或宿主给出的理由；手动时是「超档：<为什么没自动放行>」或宿主原始的审批理由
+- **完整命令行**：宿主能匹配到这次调用时，将命令行一起写入审批记录。已经保存的命令行可在重启后查看。
+
+列表默认只显示今天的记录，按时间从新到旧排列。点「日期范围」打开日历，依次选择开始和结束日期。两端日期都计入范围，连续点同一天两次即可只查看那天。标题处显示所选范围的总数、自动数和手动数，跨天时每条记录也会显示日期。插件不设记录条数上限，界面不提供手动删除操作。
+
+胶囊显示在已有对话的标题栏。点击图钉或在「设置 → 自动审批」勾选「置顶自动审批胶囊」后，当前对话关闭自动审批时也会显示「自动审批未开启」，可从胶囊直接开启。取消置顶后，胶囊恢复按自动审批状态和待审批提示显示。置顶是此客户端的显示偏好，适用于各对话。开启、关闭或切换已开启对话的档位时，胶囊会等宿主确认后再更新状态。
+
+「自动审批」这个开关**跟着对话持久保存**：开启后刷新页面、重启应用都还算开着，直到你点胶囊上的 ✕ 或输入 `/autoapprove off`。真正的拦截判定在宿主进程里，而且以宿主确认为准：开启时客户端先记录当时正在等待的审批，只有后续新审批才可由自动档处理；页面加载时只读取宿主状态并对齐，不会因陈旧的浏览器状态重新开启。宿主状态未确认时客户端不会自动放行（退化成普通人工审批）。只放行一次请用「只这一次」，它不会打开这个开关。
+
+### 数据存在哪
+
+| 数据 | 位置 | 生命周期 |
+| --- | --- | --- |
+| 审批记录（时间 / 自动或手动 / 档位 / 工具 / 原因 / 命令行） | `$DSH_HOME/auto-approve-lite/records/`，每个会话一个 JSON 文件（未设置 `DSH_HOME` 时使用 `~/.dsh`） | 重启宿主、更换桌面端口、归档或恢复会话后可继续读取 |
+| 本次运行的调用台账 | 宿主进程内存 | 用于把调用命令行匹配到审批记录 |
+| 默认档位 | localStorage `dsh-auto-approve-lite/level/v1` | 全局默认，新开启的对话使用 |
+| 胶囊置顶 | localStorage `dsh-auto-approve-lite/pinned/v1` | 同一客户端地址刷新后保留。桌面端口变化后可能需要重新设置 |
+| 已开启对话的档位 | localStorage `dsh-auto-approve-lite/session-levels/v1` | 会话级，以宿主状态为准 |
+| 「已开启」的对话 | 本地存储（`dsh-auto-approve-lite/v1`） | 会话级缓存，关闭自动审批后清除 |
+| 宿主侧的档位状态 | `~/.dsh/auto-approve-lite/armed.json` | 重启及会话卸载时保留，关闭自动审批后清除 |
+| 自定义规则 | `~/.dsh/auto-approve-lite/rules.json` | 全局一份 |
+
+宿主把每个对话的档位写进 `armed.json`，所以插件重载、宿主重启都不会丢掉「这条对话已开启中档」这件事；页面每次加载会读取宿主状态，不会仅凭浏览器保存的开关重新武装。宿主状态关闭时，客户端也会清除本地开关。
+
+升级后，页面会把当前网址下能读取的旧审批记录迁入宿主文件。迁移可安全重试，宿主确认存盘后才清理已迁入的旧副本。旧记录如果保存在另一个端口的浏览器存储里，需从原网址读取才能迁移。新记录等待宿主确认期间，客户端保留待重试副本。
+
+DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载时发出。客户端收到它后作废该会话正在等待的请求，并保留记录。目前缺少独立的永久删除通知，彻底删除会话后，宿主文件中可能仍保留对应记录。
+
+## 自定义规则
+
+「设置 → 自动审批」底部可以写两类规则，一行一条，支持 `*`（任意字符）与 `?`（单个字符），大小写不敏感：
+
+高档忽略自定义规则：本会话的工具审批（包括请求扩大沙箱权限）自动按「允许一次」处理，不切换会话的默认权限。宿主直接拒绝而不提供审批的操作不会因此获准。
+
+- **强制确认**：低、中档命中就每次都问你，优先于强制放行，也优先于普通档位判断。例如 `git push *`、`*deploy*`
+- **强制放行**：命中后覆盖普通档位限制，例如 `npm test`、`node scripts/*.js`；但已识别的破坏性命令与低 / 中档的凭据、密钥和系统目录读取仍会要求确认。高档仍可按其定义放行这些操作。
+
+命令行工具匹配整条命令；文件工具匹配「工具名 + 路径」（例如 `write C:\Users\x\*`）。保存后写在 `~/.dsh/auto-approve-lite/rules.json`，立即生效，不需要重启。这只影响「要不要弹审批」这一层，不会绕过沙箱或其它守卫。
+
+## 使用
+
+1. 安装（任选其一）
+
+   ```bash
+   dsh plugin --profile <profile> add dsh-auto-approve-lite
+   dsh plugin --profile <profile> add /path/to/dsh-auto-approve-lite          # 本地目录
+   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.0.tgz      # 打包产物
+   ```
+
+   也可以把它放进 DSH 插件市场的索引源里，从「插件 → 发现」安装。
+
+2. 会话权限可保持「工作区内修改」。把审批策略设为「请求批准」，插件才能在出现审批时按档位处理。
+3. 宿主半边有变化时（例如从 0.2.2 之前的版本升上来）**重启 DSH 桌面端**；只是客户端变化时刷新页面即可。
+4. 下一次审批出现时，点对话标题栏胶囊上的「开启自动审批」，之后这一档内的调用就不再问你（只想放行这一次就点「只这一次」）。
+
+## 行为
+
+| 操作 | 结果 |
+| --- | --- |
+| 出现审批，未开启 | 显示「要不要自动审批？」，并给「只这一次」「开启自动审批」两个按钮；默认不自动放行（该条记为「手动」） |
+| 点「只这一次」 | 只放行这一条（记录记「手动」），开关保持关闭，下一个审批还会问 |
+| 点「开启自动审批」 | 开启本对话后续调用的自动处理；当前已等待的审批仍由你决定 |
+| 开启但超出档位 | 不自动放行，胶囊显示「⛔ 拦下 · 简短原因」（完整原因在审批卡与悬停提示里），记录记「手动 · 超档」；此时**不会再问「要不要自动审批」**，点「开启」也绝不会顺带放行这一条 |
+| 被拦下后点「这次」 | 只放行这一次，档位不变；记录改记「手动 · 只放行这一次」（审批卡上的「允许」效果相同） |
+| 被拦下后点「升到中档 / 升到高档」 | 只为当前对话升到满足此原因所需的档位；Host 确认成功后，仅放行这张审批卡一次 |
+| 自动审批中 | 胶囊显示「✓✓ 自动审批中」和档位下拉框，自动放行时闪「已自动放行 <工具>」 |
+| 点 ✕ | 关闭当前对话的自动审批。已置顶时，胶囊回到「自动审批未开启」 |
+| 点提示的 ✕ | 只关闭这一次提示，不放行 |
+| 切到别的对话 | 胶囊显示新对话自己的状态，置顶偏好沿用 |
+| 刷新页面 / 重启应用 | 仅当宿主仍报告该会话已开启时才恢复客户端状态；不会用浏览器旧状态自动重开 |
+| 对话顶部「审批记录」 | 全部记录：自动 / 手动 / 档位 / 原因 / 完整命令行 |
+| 设置 → 自定义规则 | 在内置三档之上加「强制确认」「强制放行」的 glob 规则 |
+| 输入 `/autoapprove on [low\|medium\|high]` | 命令行开启 / 切档 |
+| 输入 `/autoapprove off` | 命令行关闭 |
+
+## 安装形态
+
+- 宿主半边 `lib/index.js`：注册 `/autoapprove` 命令，用 `tools/pre-execute` 判断本次调用是否在档位内（在档内 `next()` 交给原有流程；超档返回带 ⛔ 原因的 `ask`，由官方审批卡渲染），并把每次判定的完整命令行记进内存台账。另注册本地路由 `/api/auto-approve-lite/{journal,arm,rules,records}`，分别提供本次运行的调用台账、会话开关及档位、自定义规则和持久化审批记录。宿主审批策略不是 `ask`（例如「完全权限」）时不介入。
+- 客户端半边 `lib/client.js`：手写单文件 bundle（`window.__ModuleLoader__.load` 包装，需要 `react`），负责胶囊 / 记录标签 / 设置页，且**只**对不带 ⛔ 原因的审批回答 `allowed-once`。
+- 「开着自动」以宿主确认为准：页面加载会 `GET /api/auto-approve-lite/arm` 校验宿主状态，不会因为客户端残留状态而重新开启。开启操作的 `POST` 成功后，客户端才会自动处理后续新审批；宿主未确认时退化成普通人工审批。
+- `cordis.patch.yml` 仅插入一条 `auto-approve-lite` 条目，不修改任何既有配置。
+
+判定用的「工作区根」来自会话的 `session.header.cwd`。对可识别的 Shell 分隔符拆段，取最严格的结果，保留引号内的文本、PowerShell 调用运算符及描述符重定向。写工具按路径参数判断是否在工作区内。
+
+## 兼容性
+
+- 已在 DSH `0.2.2-rc.5`（Desktop / web）验证。
+- 依赖客户端契约 `uiSession.sessionStatus`、`conversation.session.header.actions`、`settings.section`、`conversation.view`；宿主契约 `tools/pre-execute`、`commands`、`approval.effectivePolicy`。
+
+## 打包与发布
+
+工程在 `D:\WorkSpace\dsh-auto-approve-lite`，目录约定：
+
+- `lib/index.js` — 宿主半边：档位判定（`tools/pre-execute`）、`/autoapprove` 命令、本地路由和审批记录文件读写。
+- `lib/client.js` — 浏览器半边：对话标题栏胶囊、设置页（档位 + 自定义规则）、对话顶部的「审批记录」标签。
+- `cordis.patch.yml` — 让 profile 把这个包挂成一个 bundle。
+- `tests/host.mjs` / `tests/client.cjs` — 两套自测，`node tests/host.mjs`、`node tests/client.cjs`，末行应为 `ALL PASS`。
+- `dist/` — 打包产物：`dsh-auto-approve-lite-<version>.tgz`，以及可直接托管的 `market/index.json` + `market/icons/`。
+
+改完代码后：
+
+```bash
+pnpm pack --pack-destination dist
+```
+
+发布前把 `package.json` 的 `version` 与 `dist/market/index.json` 里 `plugins[0].versions[0].version`（以及 `publishTimestamp`，Unix 秒）一起改。
+
+发布三步：① `npm publish`（包名或 scope 需要先空出来）；② 把 `dist/market/index.json` 和图标放到任意 https 静态托管，在 DSH 的插件「发现」页填这个索引地址；③ 或提 PR 到 awesome-dsh-plugin 让内置市场收录。
+
+调试：设置环境变量 `AUTO_APPROVE_LITE_DEBUG=1` 后，宿主会往 `~/.dsh/auto-approve-lite/debug.log` 写每次判定（默认不写）。
+
+## License
+
+MIT
+
+---
+
+# dsh-auto-approve-lite (English)
+
+A session-scoped auto-approve switch with three tiers and an approval ledger for
+DeepSeek Harness. When an approval is pending, a chip in that conversation's title
+bar asks "auto-approve?" — the chip is registered per conversation, so it never
+follows you to another conversation or view. Enabling affects subsequent approvals;
+the approval already on screen remains yours to decide. Calls outside the selected
+tier still ask you, and the chip plus the approval card say why they were held
+back.
+
+The **Approval log** tab shows the time, automatic or manual handling, tier, tool,
+reason, and command line when available. It opens on today's entries and shows
+counts for the selected date range. Both dates are included. Select the same date
+twice to view a single day. The Host saves records in per-session JSON files
+under `$DSH_HOME/auto-approve-lite/records/` and imports legacy records that the
+current browser origin can access. DSH 0.2.2-rc.5 shares one removal notification
+between temporary detachment and permanent deletion, so the plugin preserves the
+log on that notification.
+
+The settings page also takes custom glob rules — "always ask" and "always allow" —
+layered on top of the built-in tiers; they are saved to
+`~/.dsh/auto-approve-lite/rules.json` and apply immediately.
+
+Pick the tier under Settings → Auto-approve: **low** (inside the workspace, including
+downloads that land there), **medium** (also outside-workspace writes, downloads
+elsewhere and network without a local target, the default), **high** (nothing held
+back). The plugin never changes policy, presets,
+the sandbox or any tool: covered calls go straight through the normal pipeline,
+uncovered ones become a normal approval with an explanation.
+`/autoapprove on|off` toggles it from the keyboard; ✕ on the chip stops it
+instantly.
+
+Install with `dsh plugin --profile <profile> add dsh-auto-approve-lite`, restart
+the desktop app once (the Host half is new), then reload the page. It matters in
+the "workspace-write" preset; "full access" produces no approval requests at all,
+so nothing will show.

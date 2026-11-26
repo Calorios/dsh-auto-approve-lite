@@ -1,0 +1,62 @@
+{
+  "name": "dsh-auto-approve-lite",
+  "version": "0.3.0",
+  "description": "会话级自动审批 + 三档策略 + 审批台账 + 自定义规则。档位内的调用自动放行，超档的调用说明原因并等待确认。审批记录按会话保存，可按日期查看。 · Session-scoped auto-approve for DSH with three tiers, custom rules, and a dated approval ledger.",
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "icon": "assets/icon.svg",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "assets/icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-web",
+    "approval",
+    "auto-approve",
+    "auto-approval",
+    "permission",
+    "permissions",
+    "yolo",
+    "sandbox-escalation",
+    "审批",
+    "自动审批",
+    "自动放行",
+    "权限",
+    "会话级审批",
+    "一键放行"
+  ],
+  "engines": {
+    "node": ">=18",
+    "dsh": ">=0.2.2-rc.1 <0.3.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [],
+      "platform": "web"
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.2.2-rc.5": "compatible"
+      }
+    }
+  }
+}

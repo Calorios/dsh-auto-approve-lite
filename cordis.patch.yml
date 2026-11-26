@@ -1,0 +1,3 @@
+- insert:
+    - id: auto-approve-lite
+      name: 'dsh-auto-approve-lite'

@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-approve-lite",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "会话级自动审批 + 三档策略 + 审批台账 + 自定义规则。档位内的调用自动放行，超档的调用说明原因并等待确认。审批记录按会话保存，可按日期查看。 · Session-scoped auto-approve for DSH with three tiers, custom rules, and a dated approval ledger.",
   "license": "MIT",
   "type": "module",

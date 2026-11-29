@@ -81,7 +81,7 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
    ```bash
    dsh plugin --profile <profile> add dsh-auto-approve-lite
    dsh plugin --profile <profile> add /path/to/dsh-auto-approve-lite          # 本地目录
-   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.0.tgz      # 打包产物
+   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.1.tgz      # 打包产物
    ```
 
    也可以把它放进 DSH 插件市场的索引源里，从「插件 → 发现」安装。

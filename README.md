@@ -42,6 +42,10 @@
 
 ### 数据存在哪
 
+在「设置 → 自动审批 → 存储位置」可以查看并复制插件实际使用的目录。每个目录列出其中的插件文件及用途，包括会话开关和档位、自定义规则、可选调试日志、审批记录和写入中断时可能留下的临时文件。自定义位置也会显示，同一目录只列一次。
+
+手动清理时，先复制所需路径，再停用或卸载插件。按用途删除对应文件即可；若目录与其他应用或插件共用，请保留目录及其他文件。要保留历史，请先确认没有待保存记录，并保留审批记录 JSON。需要一并清理客户端偏好或待保存副本时，在开发者工具的「本地存储（Local Storage）」中，仅删除对应 DSH 网址下以 `dsh-auto-approve-lite/` 开头的键。不同端口的站点存储独立。若要保留历史，请在确认旧记录和待保存副本都已写入宿主文件后，再删除相应的浏览器条目。
+
 | 数据 | 位置 | 生命周期 |
 | --- | --- | --- |
 | 审批记录（时间 / 自动或手动 / 档位 / 工具 / 原因 / 命令行） | `$DSH_HOME/auto-approve-lite/records/`，每个会话一个 JSON 文件（未设置 `DSH_HOME` 时使用 `~/.dsh`） | 重启宿主、更换桌面端口、归档或恢复会话后可继续读取 |
@@ -108,7 +112,7 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 
 ## 安装形态
 
-- 宿主半边 `lib/index.js`：注册 `/autoapprove` 命令，用 `tools/pre-execute` 判断本次调用是否在档位内（在档内 `next()` 交给原有流程；超档返回带 ⛔ 原因的 `ask`，由官方审批卡渲染），并把每次判定的完整命令行记进内存台账。另注册本地路由 `/api/auto-approve-lite/{journal,arm,rules,records}`，分别提供本次运行的调用台账、会话开关及档位、自定义规则和持久化审批记录。宿主审批策略不是 `ask`（例如「完全权限」）时不介入。
+- 宿主半边 `lib/index.js`：注册 `/autoapprove` 命令，用 `tools/pre-execute` 判断本次调用是否在档位内（在档内 `next()` 交给原有流程；超档返回带 ⛔ 原因的 `ask`，由官方审批卡渲染），并把每次判定的完整命令行记进内存台账。另注册本地路由 `/api/auto-approve-lite/{journal,arm,rules,records,storage}`，分别提供本次运行的调用台账、会话开关及档位、自定义规则、持久化审批记录和只读存储路径。宿主审批策略不是 `ask`（例如「完全权限」）时不介入。
 - 客户端半边 `lib/client.js`：手写单文件 bundle（`window.__ModuleLoader__.load` 包装，需要 `react`），负责胶囊 / 记录标签 / 设置页，且**只**对不带 ⛔ 原因的审批回答 `allowed-once`。
 - 「开着自动」以宿主确认为准：页面加载会 `GET /api/auto-approve-lite/arm` 校验宿主状态，不会因为客户端残留状态而重新开启。开启操作的 `POST` 成功后，客户端才会自动处理后续新审批；宿主未确认时退化成普通人工审批。
 - `cordis.patch.yml` 仅插入一条 `auto-approve-lite` 条目，不修改任何既有配置。
@@ -122,13 +126,13 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 
 ## 打包与发布
 
-工程在 `D:\WorkSpace\dsh-auto-approve-lite`，目录约定：
+工程目录约定：
 
 - `lib/index.js` — 宿主半边：档位判定（`tools/pre-execute`）、`/autoapprove` 命令、本地路由和审批记录文件读写。
 - `lib/client.js` — 浏览器半边：对话标题栏胶囊、设置页（档位 + 自定义规则）、对话顶部的「审批记录」标签。
 - `cordis.patch.yml` — 让 profile 把这个包挂成一个 bundle。
 - `tests/host.mjs` / `tests/client.cjs` — 两套自测，`node tests/host.mjs`、`node tests/client.cjs`，末行应为 `ALL PASS`。
-- `dist/` — 打包产物：`dsh-auto-approve-lite-<version>.tgz`，以及可直接托管的 `market/index.json` + `market/icons/`。
+- `assets/icon.svg` — 插件图标，随安装包分发。
 
 改完代码后：
 
@@ -136,9 +140,7 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 pnpm pack --pack-destination dist
 ```
 
-发布前把 `package.json` 的 `version` 与 `dist/market/index.json` 里 `plugins[0].versions[0].version`（以及 `publishTimestamp`，Unix 秒）一起改。
-
-发布三步：① `npm publish`（包名或 scope 需要先空出来）；② 把 `dist/market/index.json` 和图标放到任意 https 静态托管，在 DSH 的插件「发现」页填这个索引地址；③ 或提 PR 到 awesome-dsh-plugin 让内置市场收录。
+发布新版时，先更新 `package.json` 的 `version`，再打包并把生成的 `.tgz` 上传至对应的 GitHub Release。DSHMarket 的收录信息由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 维护。
 
 调试：设置环境变量 `AUTO_APPROVE_LITE_DEBUG=1` 后，宿主会往 `~/.dsh/auto-approve-lite/debug.log` 写每次判定（默认不写）。
 
@@ -166,6 +168,8 @@ under `$DSH_HOME/auto-approve-lite/records/` and imports legacy records that the
 current browser origin can access. DSH 0.2.2-rc.5 shares one removal notification
 between temporary detachment and permanent deletion, so the plugin preserves the
 log on that notification.
+
+Settings → Auto-approve lists each configured directory once, with the names and purposes of the plugin files it contains. Copy the paths before disabling or uninstalling the plugin, then remove only the files you want to clear. To keep approval history, keep its per-session JSON files and confirm pending records have been saved. Browser preferences and pending records use `dsh-auto-approve-lite/` keys in Local Storage for each DSH origin.
 
 The settings page also takes custom glob rules — "always ask" and "always allow" —
 layered on top of the built-in tiers; they are saved to

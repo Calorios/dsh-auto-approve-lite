@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const stateDir = mkdtempSync(join(tmpdir(), 'dsh-auto-approve-lite-test-'))
+process.env.HOME = process.env.USERPROFILE = join(stateDir, 'home')
+process.env.DSH_HOME = join(stateDir, 'dsh')
 process.env.AUTO_APPROVE_LITE_RULES = join(stateDir, 'rules.json')
 process.env.AUTO_APPROVE_LITE_ARMED = join(stateDir, 'armed.json')
 process.env.AUTO_APPROVE_LITE_RECORDS = join(stateDir, 'records')
@@ -72,6 +74,60 @@ check(typeof mod.apply === 'function', 'exports apply')
 // unarmed: everything delegates to next()
 const a = makeCtx()
 check(a.commands.has('autoapprove'), 'registers /autoapprove')
+
+// Looking up storage from Settings must work before the first approval or disk write.
+{
+  const path = '/api/auto-approve-lite/storage'
+  const endpoint = a.routes.find(one => one.path === path)
+  const url = `http://dsh.internal${path}` // canonical URL assigned by DSH's HTTP bridge
+  const host = '127.0.0.1:8000'
+  const lookup = (options = {}) => endpoint.fetch(new Request(url, options))
+  check(JSON.stringify(endpoint.methods) === '["GET"]', 'storage registers only a read-only GET')
+  const response = await lookup({ headers: { host } })
+  const location = await response.json()
+  check(response.ok && location.ok && location.path === join(stateDir, 'home', '.dsh', 'auto-approve-lite'), 'storage reports the default plugin directory')
+  check(location.recordsPath === process.env.AUTO_APPROVE_LITE_RECORDS, 'storage reports the configured records directory')
+  check((await lookup({ method: 'POST', headers: { host } })).status === 405, 'storage rejects mutations')
+  check((await lookup({ headers: { host, origin: 'http://other.invalid' } })).status === 403, 'storage refuses a foreign origin')
+  check((await lookup({ headers: { host: 'other.invalid' } })).status === 403, 'storage refuses a non-loopback Host')
+  check((await lookup({ headers: { host, 'sec-fetch-site': 'cross-site' } })).status === 403, 'storage refuses a cross-site request without Origin')
+  const grouped = location.directories.find(directory => directory.path === stateDir)
+  check(location.directories.length === 3 && JSON.stringify(grouped?.files) === JSON.stringify([
+    { kind: 'armed', name: 'armed.json' }, { kind: 'rules', name: 'rules.json' },
+  ]), 'storage groups configured files by directory')
+  check(location.directories.find(dir => dir.path === location.path)?.files[0]?.name === 'debug.log', 'storage identifies the debug log in its own directory')
+  check(location.directories.find(dir => dir.path === location.recordsPath)?.files[0]?.name === '<会话哈希>.json', 'storage identifies the per-session file pattern')
+  const override = process.env.AUTO_APPROVE_LITE_RECORDS
+  delete process.env.AUTO_APPROVE_LITE_RECORDS
+  try {
+    const defaultHost = await import(new URL('../lib/index.js?default-storage', import.meta.url).href)
+    const defaultRoute = makeCtx('ask', defaultHost).routes.find(one => one.path === path)
+    const actual = await (await defaultRoute.fetch(new Request(url, { headers: { host } }))).json()
+    check(actual.recordsPath === join(stateDir, 'dsh', 'auto-approve-lite', 'records'), 'storage respects DSH_HOME when no records override is set')
+  } finally { process.env.AUTO_APPROVE_LITE_RECORDS = override }
+  const armedOverride = process.env.AUTO_APPROVE_LITE_ARMED
+  const rulesOverride = process.env.AUTO_APPROVE_LITE_RULES
+  try {
+    process.env.AUTO_APPROVE_LITE_ARMED = join(stateDir, 'switches.local')
+    process.env.AUTO_APPROVE_LITE_RULES = join(location.path, 'my-rules.local')
+    process.env.AUTO_APPROVE_LITE_RECORDS = location.path
+    const sharedHost = await import(new URL('../lib/index.js?shared-storage', import.meta.url).href)
+    const sharedRoute = makeCtx('ask', sharedHost).routes.find(one => one.path === path)
+    const shared = await (await sharedRoute.fetch(new Request(url, { headers: { host } }))).json()
+    const filesAt = path => shared.directories.find(dir => dir.path === path)?.files
+    check(shared.directories.length === 2 && JSON.stringify(filesAt(stateDir)) === JSON.stringify([
+      { kind: 'armed', name: 'switches.local' },
+    ]), 'storage reports the configured state filename')
+    check(JSON.stringify(filesAt(location.path)) === JSON.stringify([
+      { kind: 'rules', name: 'my-rules.local' }, { kind: 'debug', name: 'debug.log' }, { kind: 'records', name: '<会话哈希>.json' },
+    ]), 'storage folds the records directory together with colocated state files')
+  } finally {
+    process.env.AUTO_APPROVE_LITE_ARMED = armedOverride
+    process.env.AUTO_APPROVE_LITE_RULES = rulesOverride
+    process.env.AUTO_APPROVE_LITE_RECORDS = override
+  }
+  check(readdirSync(stateDir).length === 0, 'storage lookups create no files or directories')
+}
 let r = await a.bash('rm -rf /')
 check(r.calledNext === true && r.decision.kind === 'allow', 'unarmed delegates to next()')
 

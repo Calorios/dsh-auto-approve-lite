@@ -31,29 +31,39 @@ function makeContext (seed, failing = false, intercept, hostRecords = new Map())
   const registered = []
   const removals = []
   const posts = []
-  const hookValues = []
-  const hookEffects = []
-  let hookCursor = 0
-  let effectCursor = 0
+  // The harness mounts one instance of each component. Keep each component's hooks
+  // separate so the records tab and settings cannot read each other's state.
+  const hooks = new Map()
+  let currentHooks
   let failRecordWrites = false
   const hostArmed = new Map()
   if (seed && seed.__hostArmed) for (const [id, level] of Object.entries(seed.__hostArmed)) hostArmed.set(id, level)
 
   const React = {
-    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    createElement: (type, props, ...children) => {
+      if (typeof type !== 'function') return { type, props: props || {}, children }
+      if (!hooks.has(type)) hooks.set(type, { values: [], effects: [] })
+      return { type: () => {
+        const parent = currentHooks
+        currentHooks = { ...hooks.get(type), hookCursor: 0, effectCursor: 0 }
+        try { return type(props || {}) } finally { currentHooks = parent }
+      }, props: props || {}, children }
+    },
     useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
     useEffect: (fn, dependencies) => {
-      const index = effectCursor++
-      const previous = hookEffects[index]
+      const index = currentHooks.effectCursor++
+      const effects = currentHooks.effects
+      const previous = effects[index]
       if (previous && dependencies.every((value, i) => value === previous.dependencies[i])) return
       previous?.dispose?.()
-      hookEffects[index] = { dependencies, dispose: fn() }
+      effects[index] = { dependencies, dispose: fn() }
     },
     useRef: (initial) => React.useState(() => ({ current: initial }))[0],
     useState: (initial) => {
-      const index = hookCursor++
-      if (!(index in hookValues)) hookValues[index] = typeof initial === 'function' ? initial() : initial
-      return [hookValues[index], (next) => { hookValues[index] = typeof next === 'function' ? next(hookValues[index]) : next }]
+      const index = currentHooks.hookCursor++
+      const values = currentHooks.values
+      if (!(index in values)) values[index] = typeof initial === 'function' ? initial() : initial
+      return [values[index], (next) => { values[index] = typeof next === 'function' ? next(values[index]) : next }]
     },
   }
 
@@ -93,6 +103,7 @@ function makeContext (seed, failing = false, intercept, hostRecords = new Map())
   }
 
   const window = {
+    navigator: {},
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => {
@@ -153,21 +164,16 @@ function makeContext (seed, failing = false, intercept, hostRecords = new Map())
   mod.apply(ctx)
 
   return {
-    storage, status, statusListeners, current, commands, answers, registered, ctx, posts, hostArmed,
+    storage, status, statusListeners, current, commands, answers, registered, ctx, posts, hostArmed, navigator: window.navigator,
     renderRecords (sessionId) {
-      hookCursor = 0
-      effectCursor = 0
-      return entryFor(this, 'conversation.view').Component({ sessionId })
+      return React.createElement(entryFor(this, 'conversation.view').Component, { sessionId }).type()
     },
     renderSettings () {
-      hookCursor = 0
-      effectCursor = 0
       return flatten(entryFor(this, 'settings.section').Component({}))
     },
     unmount () {
-      for (const effect of hookEffects) effect.dispose?.()
-      hookValues.length = 0
-      hookEffects.length = 0
+      for (const { effects } of hooks.values()) for (const effect of effects) effect.dispose?.()
+      hooks.clear()
     },
     failRecordWrites (fail) { failRecordWrites = fail },
     select (sessionId) {
@@ -702,6 +708,57 @@ async function main () {
   settings = badRules.renderSettings()
   byLabel(settings, '保存规则').props.onClick()
   check(byLabel(settings, '保存规则').props.disabled && texts(settings).some(t => t.includes('读取规则失败')) && !badRules.posts.some(post => post.body), 'malformed GET leaves rules disabled and shows the failure')
+  const storageRoute = '/api/auto-approve-lite/storage'
+  const directories = { ok: true, directories: [
+    { path: 'C:\\配置 目录\\插件', files: [{ kind: 'armed', name: 'custom-state.json' }, { kind: 'records', name: '<会话哈希>.json' }] },
+    { path: '/custom/审批规则', files: [{ kind: 'rules', name: 'my-rules.yaml' }] },
+    { path: '/custom/日志', files: [{ kind: 'debug', name: 'instance.log' }] },
+  ] }
+  let storageReply = reply({ ok: true, directories: [{ path: '/incomplete' }] })
+  const dirs = makeContext(undefined, false, ({ url }) => url === storageRoute ? storageReply : undefined)
+  const reads = () => dirs.posts.filter(request => request.url === storageRoute)
+  const withLabel = (nodes, label) => nodes.find(n => n.props['aria-label'] === label)
+  check(!reads().length, 'does not request storage paths on plugin activation')
+  dirs.renderSettings()
+  await tick()
+  let storagePage = dirs.renderSettings()
+  check(storagePage.some(n => n.props.role === 'alert' && n.children.includes('读取宿主目录失败。')) && !storagePage.some(n => n.props.readOnly), 'incomplete Host paths show a retry instead of guessed directories')
+  storageReply = reply(directories)
+  storagePage.find(n => n.children.includes('重新读取目录')).props.onClick()
+  dirs.renderSettings()
+  await tick()
+  storagePage = dirs.renderSettings()
+  const copied = []
+  dirs.navigator.clipboard = { writeText: async value => { copied.push(value) } }
+  const labels = ['会话自动审批状态、审批记录目录', '审批规则目录', '调试日志目录']
+  check(storagePage.filter(n => n.props.readOnly).length === directories.directories.length, 'co-located files share a single path field')
+  for (const [index, { path: value, files }] of directories.directories.entries()) {
+    const label = labels[index]
+    const group = storagePage.find(n => n.props.key === value)
+    check(flatten(group).filter(n => n.type === 'code').map(n => n.children[0]).join('|') === files.map(f => f.name).join('|'), `${label} lists its configured basenames or record pattern`)
+    const field = withLabel(storagePage, label)
+    let selected = false
+    field.props.onFocus({ currentTarget: { select () { selected = true } } })
+    check(field.type === 'input' && field.props.readOnly && !field.props.disabled && selected && field.props.value === value, `${label} shows the exact Host path for manual copy`)
+    await withLabel(storagePage, `复制${label}`).props.onClick()
+    check(copied.at(-1) === value && dirs.renderSettings().some(n => n.props.role === 'status' && n.children.includes(`已复制${label}。`)), `copy button writes ${label} verbatim and announces success`)
+  }
+  dirs.navigator.clipboard = { writeText: () => Promise.reject(new Error('clipboard denied')) }
+  const guide = texts(storagePage).join(' ')
+  check(['64 位十六进制', '.json.<UUID>.tmp', '待保存副本', '停用或卸载', 'localStorage', 'dsh-auto-approve-lite/', '不同端口'].every(part => guide.includes(part)), 'manual cleanup guide identifies owned disk files, pending records and origin-scoped storage')
+  await withLabel(storagePage, `复制${labels[0]}`).props.onClick()
+  check(dirs.renderSettings().some(n => n.props.role === 'status' && String(n.children).includes('系统复制快捷键')), 'clipboard rejection offers a manual copy instruction')
+  check(reads().length === 2 && reads().every(request => request.body === undefined), 'only opening settings and explicitly retrying read the storage route')
+  dirs.unmount()
+  const delayedPaths = deferred()
+  storageReply = delayedPaths.promise
+  dirs.renderSettings()
+  dirs.unmount()
+  storageReply = failure
+  delayedPaths.resolve(reply(directories))
+  await tick()
+  check(!withLabel(dirs.renderSettings(), labels[0]), 'closing settings discards a late path response')
+
   const abandonedRead = deferred()
   const reopened = makeContext(undefined, false, ({ url }) => {
     if (url.includes('/rules')) return abandonedRead.promise

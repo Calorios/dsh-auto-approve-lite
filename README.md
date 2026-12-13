@@ -81,7 +81,7 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
    ```bash
    dsh plugin --profile <profile> add dsh-auto-approve-lite
    dsh plugin --profile <profile> add /path/to/dsh-auto-approve-lite          # 本地目录
-   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.2.tgz      # 打包产物
+   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.3.tgz      # 打包产物
    ```
 
    也可以把它放进 DSH 插件市场的索引源里，从「插件 → 发现」安装。
@@ -121,7 +121,8 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 
 ## 兼容性
 
-- 已在 DSH `0.2.2-rc.5`（Desktop / web）验证。
+- v0.3.3 修复了 DSH `0.3.0-rc.1` 中客户端读取会话状态时初始化失败的问题。新版会等待独立的会话状态服务就绪，再注册标题栏胶囊、设置页和审批记录。DSH `0.2.2-rc.5` 仍使用原有的会话状态字段。
+- 已使用 DSH `0.3.0-rc.1` 随附的 Cordis 隔离验证这两种加载方式及服务延迟就绪的情况。升级后可在设置中检查「自动审批」入口。
 - 依赖客户端契约 `uiSession.sessionStatus`、`conversation.session.header.actions`、`settings.section`、`conversation.view`；宿主契约 `tools/pre-execute`、`commands`、`approval.effectivePolicy`。
 
 ## 打包与发布
@@ -183,6 +184,8 @@ the sandbox or any tool: covered calls go straight through the normal pipeline,
 uncovered ones become a normal approval with an explanation.
 `/autoapprove on|off` toggles it from the keyboard; ✕ on the chip stops it
 instantly.
+
+Version 0.3.3 fixes client initialization on DSH `0.3.0-rc.1` by waiting for the separate session status service. It also supports the inline status field used by DSH `0.2.2-rc.5`.
 
 Install with `dsh plugin --profile <profile> add dsh-auto-approve-lite`, restart
 the desktop app once (the Host half is new), then reload the page. It matters in

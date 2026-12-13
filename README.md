@@ -65,7 +65,7 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 
 ## 自定义规则
 
-「设置 → 自动审批」底部可以写两类规则，一行一条，支持 `*`（任意字符）与 `?`（单个字符），大小写不敏感：
+「设置 → 自动审批」底部可以写两类规则，每类最多 200 条，超出时不保存。一行一条，支持 `*`（任意字符）与 `?`（单个字符），大小写不敏感：
 
 高档忽略自定义规则：本会话的工具审批（包括请求扩大沙箱权限）自动按「允许一次」处理，不切换会话的默认权限。宿主直接拒绝而不提供审批的操作不会因此获准。
 
@@ -81,7 +81,7 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
    ```bash
    dsh plugin --profile <profile> add dsh-auto-approve-lite
    dsh plugin --profile <profile> add /path/to/dsh-auto-approve-lite          # 本地目录
-   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.1.tgz      # 打包产物
+   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.2.tgz      # 打包产物
    ```
 
    也可以把它放进 DSH 插件市场的索引源里，从「插件 → 发现」安装。
@@ -171,7 +171,7 @@ log on that notification.
 
 Settings → Auto-approve lists each configured directory once, with the names and purposes of the plugin files it contains. Copy the paths before disabling or uninstalling the plugin, then remove only the files you want to clear. To keep approval history, keep its per-session JSON files and confirm pending records have been saved. Browser preferences and pending records use `dsh-auto-approve-lite/` keys in Local Storage for each DSH origin.
 
-The settings page also takes custom glob rules — "always ask" and "always allow" —
+The settings page also takes custom glob rules (up to 200 per list) — "always ask" and "always allow" —
 layered on top of the built-in tiers; they are saved to
 `~/.dsh/auto-approve-lite/rules.json` and apply immediately.
 

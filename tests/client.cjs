@@ -19,7 +19,7 @@ function deferred () {
   return { promise, resolve, reject }
 }
 
-function makeContext (seed, failing = false, intercept, hostRecords = new Map()) {
+function makeContext (seed, failing = false, intercept, hostRecords = new Map(), splitStatus = false) {
   const storage = seed instanceof Map ? seed : new Map()
   if (seed && !(seed instanceof Map)) for (const key of Object.keys(seed)) storage.set(key, String(seed[key]))
   const status = new Map()
@@ -161,10 +161,28 @@ function makeContext (seed, failing = false, intercept, hostRecords = new Map())
     if (name === 'react') return React
     throw new Error('unexpected require ' + name)
   })
+  let mountStatus
+  if (splitStatus) {
+    // Cordis exposes this service only to a context that declared the subservice.
+    const { adapter, sessionStatus } = ctx.uiSession
+    ctx.uiSession = Object.create({
+      get sessionStatus () { throw new Error('sessionStatus read before injection') },
+    })
+    ctx.uiSession.adapter = adapter
+    ctx.inject = (keys, mount) => {
+      if (!keys.includes('uiSession.sessionStatus')) throw new Error('missing status dependency')
+      mountStatus = () => {
+        let dispose
+        mount({ ...ctx, uiSession: { adapter, sessionStatus }, effect: fn => { dispose = fn() } })
+        return dispose
+      }
+    }
+  }
   mod.apply(ctx)
 
   return {
     storage, status, statusListeners, current, commands, answers, registered, ctx, posts, hostArmed, navigator: window.navigator,
+    mountStatus,
     renderRecords (sessionId) {
       return React.createElement(entryFor(this, 'conversation.view').Component, { sessionId }).type()
     },
@@ -259,6 +277,17 @@ async function main () {
   check(entryFor(h, 'conversation.view') !== undefined, 'registers the conversation tab')
   check(entryFor(h, 'conversation.view').options.id === 'auto-approve-log', 'record tab id')
   check(entryFor(h, 'conversation.view').options.label() === '审批记录', 'record tab label')
+
+  const split = makeContext(undefined, false, undefined, new Map(), true)
+  check(!split.registered.length && !split.posts.length, 'waits for the separate status service before mounting')
+  const stopStatus = split.mountStatus()
+  check(split.registered.map(e => e.options.id).join(',') === 'auto-approve-lite,auto-approve,auto-approve-log', 'mounts all three entries with the injected status service')
+  stopStatus()
+  check(split.statusListeners.size === 0, 'unsubscribes when the status service stops')
+  const previousPosts = split.posts.length
+  const stopAgain = split.mountStatus()
+  check(split.statusListeners.size === 1 && split.posts.length > previousPosts, 'restarts status and host synchronization after service replacement')
+  stopAgain()
 
   // A click from an old render must never act on the next request.
   const stalePrompt = makeContext()

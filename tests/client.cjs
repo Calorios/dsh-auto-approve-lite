@@ -260,6 +260,61 @@ async function main () {
   check(entryFor(h, 'conversation.view').options.id === 'auto-approve-log', 'record tab id')
   check(entryFor(h, 'conversation.view').options.label() === '审批记录', 'record tab label')
 
+  // A click from an old render must never act on the next request.
+  const stalePrompt = makeContext()
+  await tick()
+  stalePrompt.setPending('s1', approval(stalePrompt, 'stalePrompt'))
+  const staleOnce = byLabel(chip(stalePrompt), '只这一次')
+  stalePrompt.setPending('s1', approval(stalePrompt, 'new'))
+  await staleOnce.props.onClick()
+  check(!stalePrompt.answers.length, 'stale prompt cannot answer the replacement')
+  const heldCards = makeContext({ __hostArmed: { s1: 'low' } })
+  await tick()
+  const heldReason = { reason: '⛔ [outside] test' }
+  heldCards.setPending('s1', approval(heldCards, 'first', heldReason))
+  const staleChip = flatten(chip(heldCards))
+  heldCards.setPending('s1', approval(heldCards, 'second', heldReason))
+  await byLabel(staleChip, '这次').props.onClick()
+  await byLabel(staleChip, '升到中档').props.onClick()
+  check(!heldCards.answers.length && !heldCards.arms().length, 'stale blocked chip neither raises nor answers')
+
+  await byLabel(chip(heldCards), '这次').props.onClick()
+  await tick()
+  check(heldCards.answers.length === 1 && heldCards.records('s1').length === 2, 'live button still works and updates the existing row')
+
+  const slowCheck = deferred()
+  let holdCheck = false
+  const fastHuman = makeContext({ __hostArmed: { s1: 'medium' } }, false, ({ url }) => {
+    if (holdCheck && url.includes('/arm?')) return slowCheck.promise
+  })
+  await tick()
+  holdCheck = true
+  const handled = approval(fastHuman, 'fast-human', { callId: 'fast' })
+  fastHuman.setPending('s1', handled)
+  handled.answerable = false
+  fastHuman.clearPending('s1')
+  slowCheck.resolve(reply({ ok: true, level: 'medium' }))
+  await tick()
+  check(fastHuman.records('s1').length === 1 && fastHuman.records('s1')[0].decision === 'manual' && !fastHuman.answers.length, 'native card settled during arm read gets one manual row')
+
+  const opening = deferred()
+  const startup = makeContext(undefined, false, ({ url }) => url.includes('/arm?') ? opening.promise : undefined)
+  startup.setPending('s1', approval(startup, 'opening', heldReason))
+  await tick()
+  const openingKey = startup.records('s1')[0].key
+  startup.clearPending('s1')
+  opening.resolve(reply({ ok: true, level: 'low' }))
+  await tick()
+  check(startup.records('s1').length === 1 && startup.records('s1')[0].key === openingKey && startup.records('s1')[0].level === 'low', 'late Host tier corrects only the original row even after settlement')
+  const countReads = () => startup.posts.filter(r => r.url.includes('/arm?sessionId=s1')).length
+  const beforeOther = countReads()
+  for (let i = 0; i < 10; i++) {
+    startup.status.set('s1', { ...startup.status.get('s1') })
+    startup.clearPending(`other-${i}`)
+    await tick()
+  }
+  check(countReads() === beforeOther, 'other sessions do not refetch an unchanged current tier even with new status objects')
+
   // 2. plain approval while unarmed: prompt, no answer, one manual record
   h.setPending('s1', approval(h, 'approval:1'))
   await tick()
@@ -702,6 +757,16 @@ async function main () {
   check(!byLabel(settings, '保存规则').props.disabled && flatten(settings).some(n => n.type === 'textarea' && n.props.value === 'npm test'), 'valid GET loads the existing rules before editing')
   byLabel(settings, '保存规则').props.onClick()
   check(edit.posts.filter(post => post.url.includes('/rules') && post.body).length === 1, 'only the loaded editor can submit rules')
+  await tick()
+  const ruleLines = Array.from({ length: 201 }, (_, i) => `test ${i}`)
+  for (const field of edit.renderSettings().filter(n => n.type === 'textarea')) {
+    field.props.onChange({ target: { value: ruleLines.join('\n') } })
+    byLabel(edit.renderSettings(), '保存规则').props.onClick()
+    check(texts(edit.renderSettings()).some(t => t.includes('未保存')) && edit.posts.filter(p => p.body).length === 1, 'oversized rule set stays in the editor without posting')
+    field.props.onChange({ target: { value: ruleLines.slice(0, 200).join('\n') } })
+  }
+  byLabel(edit.renderSettings(), '保存规则').props.onClick()
+  check(edit.posts.at(-1).body?.ask.length === 200 && edit.posts.at(-1).body?.allow.length === 200, 'both rule sets save at the exact limit')
   const badRules = makeContext(undefined, false, ({ url }) => url.includes('/rules') ? reply({ ok: true, allow: [] }) : undefined)
   badRules.renderSettings()
   await tick()

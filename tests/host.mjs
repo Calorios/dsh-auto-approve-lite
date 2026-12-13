@@ -328,7 +328,14 @@ const malformedRules = await rulesRoute.fetch(new Request('http://127.0.0.1/api/
   method: 'POST', headers: { origin: 'http://127.0.0.1', 'content-type': 'application/json' }, body: '{',
 }))
 check(malformedRules.status === 400, 'rules route rejects malformed JSON without clearing rules')
+const atLimit = Array.from({ length: 200 }, (_, i) => `rule ${i}`)
+const limitResult = await postRules({ allow: [...atLimit, '  '], ask: atLimit })
+check(limitResult.ok && limitResult.allow.length === 200 && limitResult.ask.length === 200, 'each rule list accepts exactly 200 nonblank lines')
 const rulesBody = await postRules({ allow: ['*'], ask: ['git push *'] })
+for (const field of ['ask', 'allow']) {
+  const rejected = await postRules({ allow: [], ask: [], [field]: [...atLimit, 'one more'] })
+  check(!rejected.ok && rejected.error === 'too-many-rules', `rejects excess ${field} rules without replacing saved lists`)
+}
 check(rulesBody.ok === true && rulesBody.allow.includes('*'), 'rules route saves allow rules')
 const rulesUrl = 'http://127.0.0.1/api/auto-approve-lite/rules'
 const invalidRules = await rulesRoute.fetch(new Request(rulesUrl, {

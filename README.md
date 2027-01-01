@@ -1,6 +1,8 @@
 # dsh-auto-approve-lite
 
-用于 DeepSeek Harness（DSH）的**会话级自动审批开关 + 三档策略 + 审批台账**。每次有工具需要审批时，这条对话的标题栏里会出现「要不要自动审批？」胶囊（它只属于这条对话，切到别的对话、别的视图就不显示），同时给出「只这一次」和「开启自动审批」两个选择；点「开启自动审批」只影响后续审批，当前已经显示的审批仍交给你决定；此后本对话里**当前档位允许**的调用才会自动放行，超出档位的调用仍会问你，并在胶囊上写明「为什么没自动放行」。每条审批——自动放行的、交给你手动决定的——都会记进这个对话的「审批记录」标签，写明是自动还是手动、当时哪一档、工具、**完整命令行**和原因。档位可以在设置页里用自定义规则覆盖。随时点 ✕ 取消。
+为 DeepSeek Harness（DSH）提供**会话级自动审批、三档策略和审批记录**。出现审批卡时，在对话标题栏选「只这一次」或「开启自动审批」。开启只影响这条对话的**后续新请求**，当前卡片仍由你决定。点击 ✕ 可关闭本对话的自动审批。
+
+**v0.3.4** 适配 DSH `0.4.0-rc.2`。修复补丁移动目标漏判、文件正文误作路径、宿主回执异常时误用缓存以及旧卡片重新出现时被当成新请求的问题。沿用已有的三档策略和记录格式。
 
 **它只加一层「哪些调用不需要问你」的判断**：档位覆盖的调用照常走完 DSH 原有流程（沙箱、其它插件守卫都还在）；档位不覆盖的调用变成一次普通审批，由官方审批卡说明原因。不改权限档、不改审批策略、不动沙箱与工具。
 
@@ -32,7 +34,7 @@
 - 工具名
 - 当时生效的档位（低档 / 中档 / 高档）
 - 原因：自动放行时是插件或宿主给出的理由；手动时是「超档：<为什么没自动放行>」或宿主原始的审批理由
-- **完整命令行**：宿主能匹配到这次调用时，将命令行一起写入审批记录。已经保存的命令行可在重启后查看。
+- **调用内容**：能匹配到调用时，Shell 记录完整命令行，文件工具记录工具名和目标路径，不再把文件正文、替换文本或补丁内容当作路径写入。命令行本身可能包含敏感信息，请勿直接分享未检查的记录。升级不会改写旧记录。
 
 列表默认只显示今天的记录，按时间从新到旧排列。点「日期范围」打开日历，依次选择开始和结束日期。两端日期都计入范围，连续点同一天两次即可只查看那天。标题处显示所选范围的总数、自动数和手动数，跨天时每条记录也会显示日期。插件不设记录条数上限，界面不提供手动删除操作。
 
@@ -72,22 +74,22 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 - **强制确认**：低、中档命中就每次都问你，优先于强制放行，也优先于普通档位判断。例如 `git push *`、`*deploy*`
 - **强制放行**：命中后覆盖普通档位限制，例如 `npm test`、`node scripts/*.js`；但已识别的破坏性命令与低 / 中档的凭据、密钥和系统目录读取仍会要求确认。高档仍可按其定义放行这些操作。
 
-命令行工具匹配整条命令；文件工具匹配「工具名 + 路径」（例如 `write C:\Users\x\*`）。保存后写在 `~/.dsh/auto-approve-lite/rules.json`，立即生效，不需要重启。这只影响「要不要弹审批」这一层，不会绕过沙箱或其它守卫。
+命令行工具匹配整条命令。强制确认的通配符可跨行，强制放行的通配符不能跨行。文件工具匹配「工具名 + 路径」（例如 `write C:\Users\x\*`）。多目标补丁包括移动前后的路径：任一目标命中强制确认就会询问；要用强制放行覆盖档位限制，同一条规则必须覆盖所有目标。
+
+保存过程中不能重复提交，收到宿主成功回执后才显示「已保存」。规则保存在 `~/.dsh/auto-approve-lite/rules.json`，立即生效，不需要重启。
 
 ## 使用
 
-1. 安装（任选其一）
+1. 从插件市场安装，或从 [v0.3.4 正式版](https://github.com/Calorios/dsh-auto-approve-lite/releases/tag/v0.3.4) 下载附件，在下载目录运行：
 
    ```bash
-   dsh plugin --profile <profile> add dsh-auto-approve-lite
-   dsh plugin --profile <profile> add /path/to/dsh-auto-approve-lite          # 本地目录
-   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.3.tgz      # 打包产物
+   dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.4.tgz
    ```
 
-   也可以把它放进 DSH 插件市场的索引源里，从「插件 → 发现」安装。
+   将 `<profile>` 替换为实际配置名。此项目通过 GitHub Release 分发，不依赖 npm 同名包。
 
 2. 会话权限可保持「工作区内修改」。把审批策略设为「请求批准」，插件才能在出现审批时按档位处理。
-3. 宿主半边有变化时（例如从 0.2.2 之前的版本升上来）**重启 DSH 桌面端**；只是客户端变化时刷新页面即可。
+3. 按插件管理器的生效提示操作。若提示需要重启，重启 DSH 桌面端，再到「设置 → 自动审批」确认入口。
 4. 下一次审批出现时，点对话标题栏胶囊上的「开启自动审批」，之后这一档内的调用就不再问你（只想放行这一次就点「只这一次」）。
 
 ## 行为
@@ -97,6 +99,7 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 | 出现审批，未开启 | 显示「要不要自动审批？」，并给「只这一次」「开启自动审批」两个按钮；默认不自动放行（该条记为「手动」） |
 | 点「只这一次」 | 只放行这一条（记录记「手动」），开关保持关闭，下一个审批还会问 |
 | 点「开启自动审批」 | 开启本对话后续调用的自动处理；当前已等待的审批仍由你决定 |
+| 档位未确认 | 暂停自动答复，按「重试」重新读取宿主状态。重试不会开启开关或补批旧卡片 |
 | 开启但超出档位 | 不自动放行，胶囊显示「⛔ 拦下 · 简短原因」（完整原因在审批卡与悬停提示里），记录记「手动 · 超档」；此时**不会再问「要不要自动审批」**，点「开启」也绝不会顺带放行这一条 |
 | 被拦下后点「这次」 | 只放行这一次，档位不变；记录改记「手动 · 只放行这一次」（审批卡上的「允许」效果相同） |
 | 被拦下后点「升到中档 / 升到高档」 | 只为当前对话升到满足此原因所需的档位；Host 确认成功后，仅放行这张审批卡一次 |
@@ -117,13 +120,12 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 - 「开着自动」以宿主确认为准：页面加载会 `GET /api/auto-approve-lite/arm` 校验宿主状态，不会因为客户端残留状态而重新开启。开启操作的 `POST` 成功后，客户端才会自动处理后续新审批；宿主未确认时退化成普通人工审批。
 - `cordis.patch.yml` 仅插入一条 `auto-approve-lite` 条目，不修改任何既有配置。
 
-判定用的「工作区根」来自会话的 `session.header.cwd`。对可识别的 Shell 分隔符拆段，取最严格的结果，保留引号内的文本、PowerShell 调用运算符及描述符重定向。写工具按路径参数判断是否在工作区内。
+使用 `workingDirectory.get(session)` 取得当前工作区；旧版缺少该服务时回退到 `session.header.cwd`。Shell 命令按可识别的分隔符拆段，取最严格的结果。低、中档无法识别文件写入目标，或不能从本机核实远程执行环境的命令和路径时，交由人工确认。
 
 ## 兼容性
 
-- v0.3.3 修复了 DSH `0.3.0-rc.1` 中客户端读取会话状态时初始化失败的问题。新版会等待独立的会话状态服务就绪，再注册标题栏胶囊、设置页和审批记录。DSH `0.2.2-rc.5` 仍使用原有的会话状态字段。
-- 已使用 DSH `0.3.0-rc.1` 随附的 Cordis 隔离验证这两种加载方式及服务延迟就绪的情况。升级后可在设置中检查「自动审批」入口。
-- 依赖客户端契约 `uiSession.sessionStatus`、`conversation.session.header.actions`、`settings.section`、`conversation.view`；宿主契约 `tools/pre-execute`、`commands`、`approval.effectivePolicy`。
+- 版本范围：`^0.2.2-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.2`。保留旧版内联会话状态和独立状态服务两种加载方式。宿主优先使用公开的 `approval.overrideOf(session)` 和配置策略，连接服务替换时重新注册路由。
+- 在 DSH `0.4.0-rc.2` 随附的 Cordis `4.3.0` 中隔离验证版本检查、命令、审批策略、补丁目标、本地路由及客户端服务延迟加载和重载。这不是在各版本桌面端逐一安装、审批和升级的验收结果。
 
 ## 打包与发布
 
@@ -133,7 +135,8 @@ DSH 0.2.2-rc.5 的 `api-session/removed` 也会在可恢复的会话实例卸载
 - `lib/client.js` — 浏览器半边：对话标题栏胶囊、设置页（档位 + 自定义规则）、对话顶部的「审批记录」标签。
 - `cordis.patch.yml` — 让 profile 把这个包挂成一个 bundle。
 - `tests/host.mjs` / `tests/client.cjs` — 两套自测，`node tests/host.mjs`、`node tests/client.cjs`，末行应为 `ALL PASS`。
-- `assets/icon.svg` — 插件图标，随安装包分发。
+- `tests/runtime.cjs` — 可选的 DSH 0.4 桌面运行时集成测试。在设置了 `DSH_INSTALL_DIR` 的 DSH 环境内，用能读取应用包的随附运行时以 Node 模式执行，不需要修改配置或安装插件。
+- `assets/icon.svg` 和 `locale/*.json` — 图标及中英文插件信息，随安装包分发。
 
 改完代码后：
 
@@ -185,9 +188,6 @@ uncovered ones become a normal approval with an explanation.
 `/autoapprove on|off` toggles it from the keyboard; ✕ on the chip stops it
 instantly.
 
-Version 0.3.3 fixes client initialization on DSH `0.3.0-rc.1` by waiting for the separate session status service. It also supports the inline status field used by DSH `0.2.2-rc.5`.
+Version 0.3.4 supports DSH `0.4.0-rc.2` and retains the inline and separate session status paths. A missing or invalid Host confirmation leaves the request manual. Retrying does not approve an existing card. File operations log target paths, including both sides of a move, rather than file contents. Shell command lines may contain sensitive data.
 
-Install with `dsh plugin --profile <profile> add dsh-auto-approve-lite`, restart
-the desktop app once (the Host half is new), then reload the page. It matters in
-the "workspace-write" preset; "full access" produces no approval requests at all,
-so nothing will show.
+Download the [release asset](https://github.com/Calorios/dsh-auto-approve-lite/releases/tag/v0.3.4) and run `dsh plugin --profile <profile> add ./dsh-auto-approve-lite-0.3.4.tgz`. Follow the activation instructions from DSH. Use an approval policy that asks for confirmation: the plugin cannot grant calls the Host rejects outright.

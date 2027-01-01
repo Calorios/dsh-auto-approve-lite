@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-approve-lite",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "会话级自动审批 + 三档策略 + 审批台账 + 自定义规则。档位内的调用自动放行，超档的调用说明原因并等待确认。审批记录按会话保存，可按日期查看。 · Session-scoped auto-approve for DSH with three tiers, custom rules, and a dated approval ledger.",
   "license": "MIT",
   "type": "module",
@@ -9,12 +9,15 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./icon": "./assets/icon.svg",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "lib/index.js",
     "lib/client.js",
     "assets/icon.svg",
+    "locale/*.json",
     "cordis.patch.yml",
     "README.md",
     "LICENSE"
@@ -40,7 +43,7 @@
   ],
   "engines": {
     "node": ">=18",
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "dsh": "^0.2.2-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.2"
   },
   "publishConfig": {
     "access": "public"
@@ -56,7 +59,8 @@
     "compatibility": {
       "dshReleases": {
         "0.2.2-rc.5": "compatible",
-        "0.3.0-rc.1": "compatible"
+        "0.3.0-rc.1": "compatible",
+        "0.4.0-rc.2": "compatible"
       }
     }
   }

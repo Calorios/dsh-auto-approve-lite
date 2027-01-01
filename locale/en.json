@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto-approve Lite",
+    "description": "Enable a tier in the conversation header to handle future requests. Pending requests stay manual. High ignores custom rules and can approve wider sandbox access. Manage rules under Settings → 自动审批. The 审批记录 tab shows commands and file paths saved locally by date. Disabling the plugin keeps this history."
+  }
+}

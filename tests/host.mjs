@@ -141,6 +141,29 @@ r = await a.bash('ls -la')
 check(r.calledNext === true, 'low: ls passes')
 r = await a.tool('write', { file_path: 'D:\\WorkSpace\\a.txt' })
 check(r.calledNext === true, 'low: write inside passes')
+for (const [tool, args] of [
+  ['write', { file_path: 'help.md', content: '/docs/start', justification: '../reference/' }],
+  ['edit', { file_path: 'help.md', old_string: '/docs/start', new_string: '../docs/guide' }],
+  ['grep', { path: 'src', pattern: 'fixture/.ssh/config' }],
+]) {
+  check((await a.tool(tool, args)).calledNext, `low: ${tool} does not classify prose or search text as a path`)
+}
+const patch = (...lines) => ({ input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\r\n') })
+const move = patch('*** Update File: src/guide.md', '*** Move to: ../Notes/new guide.md', '@@', '-hello', '+goodbye')
+for (const [kind, args] of [
+  ['add', patch('   *** Add File: ../Notes/外部.md', '+text')],
+  ['move', move],
+  ['delete', patch('*** Add File: docs/help.md', '+hello', '*** Delete File: ../Notes/old.md')],
+  ['update', patch('*** Update File: ../Notes/info.md', '@@', '-one', '+two')],
+]) {
+  const result = await a.tool('apply_patch', args)
+  check(result.decision.reason?.includes('[outside]'), `low: patch ${kind} checks every target, including paths with spaces`)
+}
+const insidePatch = patch('*** Update File: src/demo.txt', '@@', ' *** Delete File: ../context.txt', '-old', '+*** Add File: /example.txt')
+check((await a.tool('apply_patch', insidePatch)).calledNext, 'low: patch context and added examples are not operations')
+check((await a.tool('apply_patch', { input: 'unrecognized' })).decision.reason?.includes('[unknown]'), 'low: an unreadable patch target needs confirmation')
+check((await a.tool('write', { content: 'docs/new' })).decision.reason?.includes('[unknown]'), 'low: missing write target needs confirmation')
+check((await a.tool('glob', { pattern: '.ssh/*' })).decision.reason?.includes('[sensitive]'), 'low: glob paths still protect sensitive directories')
 r = await a.tool('write', { file_path: 'C:\\Users\\x\\a.txt' })
 check(r.decision.kind === 'ask' && r.decision.displayReason.zh.startsWith('⛔ '), 'low: write outside asks with ⛔')
 check(r.decision.reason.startsWith('⛔ '), 'low: ask reason carries the ⛔ mark too')
@@ -189,6 +212,7 @@ check(r.calledNext === true, 'low: the read tool outside the workspace is free')
 
 // ---------------- medium: also outside workspace + network ----------------
 await a.runCommand('on medium')
+check((await a.tool('apply_patch', move)).calledNext, 'medium: a known outside move is covered')
 r = await a.tool('write', { file_path: 'C:\\Users\\x\\a.txt' })
 check(r.calledNext === true, 'medium: write outside passes')
 r = await a.bash('echo hi > C:\\Users\\x\\a.txt')
@@ -236,6 +260,26 @@ const b = makeCtx('never')
 await b.runCommand('on low')
 r = await b.bash('rm -rf /')
 check(r.calledNext === true, 'policy never: delegate instead of asking')
+
+// Current DSH exposes overrideOf and the configured default, not a public effectivePolicy.
+{
+  const modern = makeCtx()
+  const workingDirectory = { get: () => 'D:\\NewProject', host: () => undefined }
+  const get = modern.ctx.get
+  modern.ctx.get = key => key === 'workingDirectory' ? workingDirectory : get(key)
+  modern.ctx.approval = { overrideOf: () => undefined, config: { policy: 'never' } }
+  const write = file_path => modern.tool('write', { file_path })
+  check((await write('../Notes/readme.md')).calledNext, 'public configured never policy leaves DSH in charge')
+  modern.ctx.approval.overrideOf = () => 'ask'
+  check((await write('D:\\WorkSpace\\previous.md')).decision?.reason?.includes('[outside]'), 'session override takes precedence; an old checkout is outside the new workspace')
+  check((await write('D:\\NewProject\\guide.md')).calledNext, 'the active Host-selected checkout is the workspace')
+  modern.ctx.approval = { overrideOf: () => 'never', config: { policy: 'ask' } }
+  check((await write('../Notes/readme.md')).calledNext, 'public session never override takes precedence over configured ask')
+  modern.ctx.approval = { overrideOf: () => undefined, config: {} }
+  check((await write('../Notes/readme.md')).decision?.reason?.includes('[outside]'), 'absent override and omitted configured policy default to ask')
+  workingDirectory.host = () => ({ id: 'fixture', cwd: '/project' })
+  check((await write('docs/help.md')).decision?.reason?.includes('[unknown]'), 'remote targets cannot be verified with the local filesystem')
+}
 
 // command edge cases
 const c = makeCtx()
@@ -324,6 +368,16 @@ const postRules = async (body) => {
   return response.json()
 }
 const rulesRoute = d.routes.find(one => one.path === '/api/auto-approve-lite/rules')
+await postRules({ ask: ['write note.md', 'apply_patch ../Notes/*', '*Write-Output*'], allow: ['*'] })
+r = await d.tool('write', { file_path: 'note.md', content: 'https://example.invalid/private-body' })
+check(r.decision.reason?.includes('[ask-rule]'), 'rule matches the actual file regardless of links in content')
+check((await d.tool('apply_patch', move)).decision.reason?.includes('[ask-rule]'), 'rule on a move destination overrides wildcard allow')
+check((await d.bash('Get-Date\r\nWrite-Output done')).decision.reason?.includes('[ask-rule]'), 'ask wildcards cover multiple shell lines')
+check((await d.tool('edit', { file_path: 'note.md', old_string: 'draft', new_string: 'done' })).calledNext, 'a write rule does not apply to a different tool')
+check((await d.tool('apply_patch', {})).decision.reason?.includes('[unknown]'), 'wildcard allow cannot authorize an unidentifiable write')
+await postRules({ ask: [], allow: ['apply_patch src/*', 'Get-Date*'] })
+check((await d.tool('apply_patch', move)).decision.reason?.includes('[outside]'), 'an allow rule for only the first target cannot cover an entire patch')
+check((await d.bash('Get-Date\ngit push origin main')).decision.reason?.includes('[network]'), 'a single-line allow wildcard does not expand across commands')
 const malformedRules = await rulesRoute.fetch(new Request('http://127.0.0.1/api/auto-approve-lite/rules', {
   method: 'POST', headers: { origin: 'http://127.0.0.1', 'content-type': 'application/json' }, body: '{',
 }))
@@ -407,6 +461,8 @@ for (let index = 0; index < 510; index++) await d.bash(`echo journal-${index}`)
 const journalRoute = d.routes.find(one => one.path === '/api/auto-approve-lite/journal')
 const journalBody = await (await journalRoute.fetch(new Request('http://127.0.0.1/api/auto-approve-lite/journal?sessionId=s1'))).json()
 check(journalBody.ok === true && Array.isArray(journalBody.entries), 'journal route answers')
+check(journalBody.entries.some(one => one.command === 'write note.md') && !JSON.stringify(journalBody).includes('private-body'), 'the journal contains the write target, not its body')
+check(journalBody.entries.some(one => one.command === 'apply_patch src/guide.md ../Notes/new guide.md') && !JSON.stringify(journalBody).includes('*** Begin Patch'), 'the journal records both move paths without patch text')
 check(journalBody.entries.length >= 510 && journalBody.entries.at(-1).command === 'echo journal-509', 'journal keeps records beyond the former 500-entry limit')
 const npmEntry = journalBody.entries.filter(one => one.command === 'npm test').pop()
 check(npmEntry !== undefined && npmEntry.tool === 'bash', 'journal keeps the full command line')
@@ -435,6 +491,9 @@ check(ipv6.status === 200, 'journal accepts IPv6 loopback')
   check(invalidLevel.status === 400, 'arm route rejects invalid tiers')
   const armed = await post({ sessionId: 's9', level: 'medium' })
   check(armed.ok === true && armed.level === 'medium', 'arm route arms a conversation')
+  for (const body of [{ sessionId: 's9' }, { sessionId: 's9', level: false }, { sessionId: '  ', level: 'low' }]) {
+    check((await post(body)).ok === false, 'arm route rejects missing or malformed values without changing the tier')
+  }
   const read = await (await armRoute.fetch(new Request('http://127.0.0.1/api/auto-approve-lite/arm?sessionId=s9'))).json()
   check(read.level === 'medium', 'arm route reports the armed tier')
   // arming through the route judges the very next call, without the composer command

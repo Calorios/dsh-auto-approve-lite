@@ -19,7 +19,7 @@ function deferred () {
   return { promise, resolve, reject }
 }
 
-function makeContext (seed, failing = false, intercept, hostRecords = new Map()) {
+function makeContext (seed, failing = false, intercept, hostRecords = new Map(), splitStatus = false) {
   const storage = seed instanceof Map ? seed : new Map()
   if (seed && !(seed instanceof Map)) for (const key of Object.keys(seed)) storage.set(key, String(seed[key]))
   const status = new Map()
@@ -161,10 +161,28 @@ function makeContext (seed, failing = false, intercept, hostRecords = new Map())
     if (name === 'react') return React
     throw new Error('unexpected require ' + name)
   })
+  let mountStatus
+  if (splitStatus) {
+    // Cordis exposes this service only to a context that declared the subservice.
+    const { adapter, sessionStatus } = ctx.uiSession
+    ctx.uiSession = Object.create({
+      get sessionStatus () { throw new Error('sessionStatus read before injection') },
+    })
+    ctx.uiSession.adapter = adapter
+    ctx.inject = (keys, mount) => {
+      if (!keys.includes('uiSession.sessionStatus')) throw new Error('missing status dependency')
+      mountStatus = () => {
+        let dispose
+        mount({ ...ctx, uiSession: { adapter, sessionStatus }, effect: fn => { dispose = fn() } })
+        return dispose
+      }
+    }
+  }
   mod.apply(ctx)
 
   return {
     storage, status, statusListeners, current, commands, answers, registered, ctx, posts, hostArmed, navigator: window.navigator,
+    mountStatus,
     renderRecords (sessionId) {
       return React.createElement(entryFor(this, 'conversation.view').Component, { sessionId }).type()
     },
@@ -260,6 +278,17 @@ async function main () {
   check(entryFor(h, 'conversation.view').options.id === 'auto-approve-log', 'record tab id')
   check(entryFor(h, 'conversation.view').options.label() === '审批记录', 'record tab label')
 
+  const split = makeContext(undefined, false, undefined, new Map(), true)
+  check(!split.registered.length && !split.posts.length, 'waits for the separate status service before mounting')
+  const stopStatus = split.mountStatus()
+  check(split.registered.map(e => e.options.id).join(',') === 'auto-approve-lite,auto-approve,auto-approve-log', 'mounts all three entries with the injected status service')
+  stopStatus()
+  check(split.statusListeners.size === 0, 'unsubscribes when the status service stops')
+  const previousPosts = split.posts.length
+  const stopAgain = split.mountStatus()
+  check(split.statusListeners.size === 1 && split.posts.length > previousPosts, 'restarts status and host synchronization after service replacement')
+  stopAgain()
+
   // A click from an old render must never act on the next request.
   const stalePrompt = makeContext()
   await tick()
@@ -333,7 +362,20 @@ async function main () {
   check(JSON.stringify(h.arms()) === JSON.stringify([{ sessionId: 's1', level: 'medium' }]), 'arms the host at the current tier through the route')
   check(h.answers.length === 0, 'does not answer an approval that was already pending when enabling')
   check(texts(chip(h)).some((t) => t.includes('自动审批中') || t.includes('已自动放行')), 'chip says armed right after enabling')
+  check(texts(chip(h)).some(t => t.includes('本次仍需确认')), 'enabling distinguishes the current manual card from future automatic approvals')
   check(h.records('s1').length === 1 && h.records('s1')[0].decision === 'manual', 'keeps the pending approval recorded as manual')
+
+  // An interaction can be temporarily hidden by a higher-priority pending item.
+  const returning = makeContext()
+  await tick()
+  const existing = approval(returning, 'existing-card')
+  returning.setPending('s1', existing)
+  await byLabel(chip(returning), '开启').props.onClick()
+  returning.setPending('s1', { kind: 'question', key: 'temporary' })
+  returning.setPending('s1', existing)
+  await tick()
+  check(returning.answers.length === 0 && returning.records('s1')[0]?.decision === 'manual', 'a pre-existing card that becomes visible again stays manual')
+  check(texts(chip(returning)).some(t => t.includes('本次仍需确认')), 'a resurfaced manual request retains its guidance')
 
   // 4. the next approval is answered silently and recorded
   h.clearPending('s1')
@@ -518,6 +560,16 @@ async function main () {
   check(flatten(chip(pinned)).length === 0 && flatten(pinned.renderSettings()).find(n => n.type === 'input' && n.props.type === 'checkbox').props.checked === false, 'unpinning returns to hidden idle and updates settings')
 
   const tierWrite = deferred()
+  const oldTier = deferred()
+  let verifying = false
+  const interrupted = makeContext({ __hostArmed: { s1: 'low' } }, false, ({ url }) => verifying && url.includes('/arm?') ? oldTier.promise : undefined)
+  await tick()
+  verifying = true
+  interrupted.setPending('s1', approval(interrupted, 'tier-change'))
+  selectTier(chip(interrupted), 'medium')
+  oldTier.resolve(reply({ ok: true, level: 'low' }))
+  await tick()
+  check(interrupted.answers.length === 0 && interrupted.records('s1')[0]?.decision === 'manual' && interrupted.records('s1')[0].level === 'low', 'a tier change during per-card verification immediately records a manual handover at the original tier')
   const switching = makeContext({ __hostArmed: { s1: 'medium', s2: 'low' } }, false, ({ body }) => {
     if (body?.sessionId === 's1' && body.level === 'high') return tierWrite.promise
   })
@@ -549,6 +601,84 @@ async function main () {
   check(!selector(chip(closing)).props.disabled, 'reading the Host again makes the tier picker available')
   await byTitle(chip(closing), '取消自动审批').props.onClick()
   check(texts(chip(closing)).includes('自动审批未开启') && !closing.hostArmed.has('s1'), 'retrying close returns to pinned idle after acknowledgement')
+
+  const cachedState = {
+    'dsh-auto-approve-lite/schema': '"3"', 'dsh-auto-approve-lite/v1': '["s1"]',
+    'dsh-auto-approve-lite/session-levels/v1': '{"s1":"high"}', __hostArmed: { s1: 'low' },
+  }
+  let offline = true
+  const cached = makeContext(cachedState, false, ({ url }) => offline && url.includes('/arm?') ? failure : undefined)
+  check(!texts(chip(cached)).includes('自动审批中'), 'a cached tier does not claim to be active while checking')
+  await tick()
+  check(texts(chip(cached)).some(t => t.includes('未确认')) && byLabel(chip(cached), '重试') && selector(chip(cached)).props.disabled, 'offline cache indicates manual handling and offers a retry')
+  check(byLabel(cached.renderSettings(), '重新读取当前档位') !== undefined, 'settings expose the same offline retry')
+  cached.setPending('s1', approval(cached, 'offline-card'))
+  await tick()
+  offline = false
+  byLabel(chip(cached), '重试')?.props.onClick()
+  await tick()
+  check(!cached.answers.length && !cached.arms().length && selector(chip(cached)).props.value === 'low' && !selector(chip(cached)).props.disabled, 'retry reads the Host tier without rearming or answering an old prompt')
+  check(!byLabel(chip(cached), '重试') && !texts(chip(cached)).some(t => t.includes('未确认')), 'successful reconciliation clears the stale read failure')
+
+  for (const state of [{ ok: false, level: 'medium' }, { level: 'medium' }, { ok: false, level: 'high' }, { ok: true, level: 'invalid' }, { ok: false, level: null }]) {
+    let reject = false
+    const checkArm = makeContext({ __hostArmed: { s1: 'medium' } }, false, ({ url }) => reject && url.includes('/arm?') ? reply(state) : undefined)
+    await tick()
+    reject = true
+    checkArm.setPending('s1', approval(checkArm, 'not-confirmed'))
+    await tick()
+    check(!checkArm.answers.length && checkArm.records('s1')[0]?.decision === 'manual', `invalid per-call confirmation is manual: ${JSON.stringify(state)}`)
+    check(selector(chip(checkArm))?.props.value === 'medium' && byLabel(chip(checkArm), '重试') !== undefined, 'invalid confirmation never overwrites the last known tier')
+    reject = false
+    byLabel(chip(checkArm), '重试')?.props.onClick()
+    await tick()
+    checkArm.clearPending('s1')
+    checkArm.setPending('s1', approval(checkArm, 'next-card'))
+    await tick()
+    check(checkArm.answers.length === 1 && checkArm.records('s1').length === 2, 'confirmed recovery resumes only for later requests')
+  }
+
+  const oldRead = deferred()
+  let stall = false
+  const parallel = makeContext({ __hostArmed: { s1: 'medium' } }, false, ({ url }) => {
+    if (stall && url.includes('/arm?sessionId=s1')) { stall = false; return oldRead.promise }
+  })
+  await tick()
+  stall = true
+  parallel.clearPending('s1')
+  parallel.hostArmed.delete('s1')
+  parallel.setPending('s1', approval(parallel, 'remote-off'))
+  await tick()
+  oldRead.resolve(reply({ ok: true, level: 'medium' }))
+  await tick()
+  check(!parallel.answers.length && !byTitle(chip(parallel), '取消自动审批'), 'a stale background GET cannot restore a tier after a newer per-call off result')
+
+  // A background conversation can become current while the card check is still pending.
+  for (const level of [null, 'high', undefined]) {
+    const cardRead = deferred()
+    let reads = 0
+    const focus = makeContext({ __hostArmed: { s1: 'low' } }, false, ({ url }) => {
+      if (!url.includes('/arm?sessionId=s1')) return
+      if (++reads === 2) return cardRead.promise
+      if (reads === 3) return level === undefined ? failure : reply({ ok: true, level })
+    })
+    await tick()
+    focus.select('s2')
+    focus.setPending('s1', approval(focus, 'background-card'))
+    focus.select('s1')
+    await tick()
+    cardRead.resolve(reply({ ok: true, level: 'low' }))
+    await tick()
+    const rows = focus.records('s1')
+    check(!focus.answers.length && rows.length === 1 && rows[0].decision === 'manual' && rows[0].level === 'low', `focus reconciliation (${level}) hands off the background card at its original tier`)
+  }
+
+  const turnedOff = makeContext({ __hostArmed: { s1: 'low' } })
+  await tick()
+  turnedOff.hostArmed.delete('s1')
+  turnedOff.setPending('s1', approval(turnedOff, 'no-longer-armed'))
+  await tick()
+  check(!turnedOff.answers.length && turnedOff.records('s1')[0]?.level === 'low', 'a remote close does not overwrite the request tier with the next default')
 
   // 10. the relay reports detachment, with the same ID able to reattach.
   const ledgerBeforeDetach = h.records('s1')
@@ -767,6 +897,27 @@ async function main () {
   }
   byLabel(edit.renderSettings(), '保存规则').props.onClick()
   check(edit.posts.at(-1).body?.ask.length === 200 && edit.posts.at(-1).body?.allow.length === 200, 'both rule sets save at the exact limit')
+  const saving = deferred()
+  let replyToSave = saving.promise
+  const editor = makeContext(undefined, false, ({ url, body }) => {
+    if (url.includes('/rules')) return body ? replyToSave : reply({ ok: true, ask: [], allow: [] })
+  })
+  editor.renderSettings()
+  await tick()
+  const submitRules = byLabel(editor.renderSettings(), '保存规则')
+  submitRules.props.onClick()
+  submitRules.props.onClick()
+  check(editor.posts.filter(p => p.body).length === 1 && byLabel(editor.renderSettings(), '保存规则').props.disabled, 'a pending rules save cannot post twice')
+  check(editor.renderSettings().filter(n => n.type === 'textarea').every(n => n.props.disabled), 'the editor locks the submitted snapshot until acknowledged')
+  saving.resolve(reply({ ok: false }))
+  await tick()
+  check(texts(editor.renderSettings()).some(t => t.includes('保存失败')) && !byLabel(editor.renderSettings(), '保存规则').props.disabled, 'HTTP 200 without a positive rules acknowledgement offers a retry')
+  replyToSave = reply({ ok: true })
+  byLabel(editor.renderSettings(), '保存规则').props.onClick()
+  await tick()
+  check(texts(editor.renderSettings()).some(t => t.includes('已保存')), 'a confirmed retry reports success')
+  editor.renderSettings().find(n => n.type === 'textarea').props.onChange({ target: { value: 'write notes.md' } })
+  check(texts(editor.renderSettings()).some(t => t.includes('未保存')) && !texts(editor.renderSettings()).some(t => t.includes('已保存')), 'editing clears stale success feedback')
   const badRules = makeContext(undefined, false, ({ url }) => url.includes('/rules') ? reply({ ok: true, allow: [] }) : undefined)
   badRules.renderSettings()
   await tick()
